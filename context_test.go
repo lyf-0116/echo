@@ -874,6 +874,25 @@ func TestContextFormValue(t *testing.T) {
 	values, err = c.FormValues()
 	assert.Nil(t, values)
 	assert.Error(t, err)
+
+	// A media type with the multipart prefix but different parameters is not multipart.
+	req = httptest.NewRequest(http.MethodPost, "/?name=query", strings.NewReader(f.Encode()))
+	req.Header.Set(HeaderContentType, MIMEMultipartForm+"x")
+	c = e.NewContext(req, nil)
+	values, err = c.FormValues()
+	if assert.NoError(t, err) {
+		assert.Equal(t, url.Values{"name": {"query"}}, values)
+	}
+
+	// A malformed multipart body must not expose values parsed before the error.
+	req = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
+		"--testboundary\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\npartial\r\n",
+	))
+	req.Header.Set(HeaderContentType, MIMEMultipartForm+"; boundary=testboundary")
+	c = e.NewContext(req, nil)
+	values, err = c.FormValues()
+	assert.Nil(t, values)
+	assert.Error(t, err)
 }
 
 func TestContext_QueryParams(t *testing.T) {

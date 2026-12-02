@@ -4,10 +4,12 @@
 package echo
 
 import (
+	"bytes"
 	"encoding"
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"reflect"
@@ -75,12 +77,75 @@ func BindQueryParams(c *Context, target any) error {
 // See non-MIMEMultipartForm: https://golang.org/pkg/net/http/#Request.ParseForm
 // See MIMEMultipartForm: https://golang.org/pkg/net/http/#Request.ParseMultipartForm
 func BindBody(c *Context, target any) (err error) {
+	info, err := bindBodyInfo(c)
+	if err != nil {
+		return err
+	}
+	return bindBody(c, target, info)
+}
+
+type bindBodyRequest struct {
+	mediaType string
+	hasBody   bool
+}
+
+func bindBodyInfo(c *Context) (bindBodyRequest, error) {
 	req := c.Request()
-	if req.ContentLength == 0 {
-		return
+	info := bindBodyRequest{mediaType: bindBodyMediaType(req)}
+	hasBody, err := requestHasBody(req)
+	if err != nil {
+		return bindBodyRequest{}, wrapBindBodyError(err)
+	}
+	info.hasBody = hasBody
+	return info, nil
+}
+
+// requestHasBody reports whether the request has content to bind. ContentLength
+// is not authoritative for chunked requests (it is -1), so when the length is
+// unknown or zero we read one byte and put it back in front of the Body. The
+// byte must be restored before form parsing reads the same body.
+func requestHasBody(req *http.Request) (bool, error) {
+	if req.Body == nil {
+		return false, nil
+	}
+	if req.Body == http.NoBody {
+		// http.NoBody is also used for requests without a body. Only keep it
+		// on the binding path when a Content-Type declares that the body should
+		// be decoded; this keeps the decoder's EOF result independent of the
+		// ContentLength that httptest.NewRequest assigns across Go versions.
+		return req.Header.Get(HeaderContentType) != "", nil
+	}
+	if req.ContentLength > 0 {
+		return true, nil
 	}
 
-	switch bindBodyMediaType(req) {
+	var first [1]byte
+	n, err := io.ReadFull(req.Body, first[:])
+	if err == io.EOF {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	req.Body = &prefixedBody{
+		Reader: io.MultiReader(bytes.NewReader(first[:n]), req.Body),
+		Closer: req.Body,
+	}
+	return true, nil
+}
+
+type prefixedBody struct {
+	io.Reader
+	io.Closer
+}
+
+func bindBody(c *Context, target any, info bindBodyRequest) (err error) {
+	req := c.Request()
+	if !info.hasBody {
+		return nil
+	}
+
+	switch info.mediaType {
 	case MIMEApplicationJSON:
 		if err = c.Echo().JSONSerializer.Deserialize(c, target); err != nil {
 			return wrapBindBodyError(err)
@@ -136,18 +201,29 @@ func BindHeaders(c *Context, target any) error {
 // step bound values. For single source binding use their own methods BindBody, BindQueryParams, BindPathValues.
 func (b *DefaultBinder) Bind(c *Context, target any) error {
 	if err := bindPathAndQuery(c, target); err != nil {
-		req := c.Request()
-		if !errors.Is(err, errUnsupportedBindMapValue) || req.ContentLength == 0 {
+		if !errors.Is(err, errUnsupportedBindMapValue) {
+			return err
+		}
+		info, infoErr := bindBodyInfo(c)
+		if infoErr != nil {
+			return infoErr
+		}
+		if !info.hasBody {
 			return err
 		}
 		// Form bodies use the same map binding rules. Other bodies have their
 		// own decoders, and BindBody handles unsupported media types.
-		switch bindBodyMediaType(req) {
+		switch info.mediaType {
 		case MIMEApplicationForm, MIMEMultipartForm:
 			return err
 		}
+		return bindBody(c, target, info)
 	}
-	return BindBody(c, target)
+	info, err := bindBodyInfo(c)
+	if err != nil {
+		return err
+	}
+	return bindBody(c, target, info)
 }
 
 func bindPathAndQuery(c *Context, target any) error {

@@ -435,6 +435,53 @@ func TestBindMultipartForm(t *testing.T) {
 	testBindOkay(t, bytes.NewReader(body), dummyQuery, mw.FormDataContentType())
 }
 
+func TestBindChunkedForm(t *testing.T) {
+	const form = `id=1&name=Jon Snow`
+	body := fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", len(form), form)
+	req := httptest.NewRequest(http.MethodPost, "/", httputil.NewChunkedReader(strings.NewReader(body)))
+	req.Header.Set(HeaderContentType, MIMEApplicationForm)
+	req.ContentLength = -1
+	req.TransferEncoding = []string{"chunked"}
+	c := New().NewContext(req, httptest.NewRecorder())
+
+	var target user
+	err := c.Bind(&target)
+	assert.NoError(t, err)
+	assert.Equal(t, user{ID: 1, Name: "Jon Snow"}, target)
+}
+
+func TestBindChunkedEmptyBody(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(""))
+	req.Header.Set(HeaderContentType, MIMEApplicationJSON)
+	req.ContentLength = -1
+	req.TransferEncoding = []string{"chunked"}
+	c := New().NewContext(req, httptest.NewRecorder())
+
+	var target user
+	err := c.Bind(&target)
+	assert.NoError(t, err)
+	assert.Equal(t, user{}, target)
+}
+
+func TestBindChunkedMultipartForm(t *testing.T) {
+	bodyBuffer := new(bytes.Buffer)
+	mw := multipart.NewWriter(bodyBuffer)
+	assert.NoError(t, mw.WriteField("id", "1"))
+	assert.NoError(t, mw.WriteField("name", "Jon Snow"))
+	assert.NoError(t, mw.Close())
+	body := fmt.Sprintf("%x\r\n%s\r\n0\r\n\r\n", bodyBuffer.Len(), bodyBuffer.String())
+	req := httptest.NewRequest(http.MethodPost, "/", httputil.NewChunkedReader(strings.NewReader(body)))
+	req.Header.Set(HeaderContentType, mw.FormDataContentType())
+	req.ContentLength = -1
+	req.TransferEncoding = []string{"chunked"}
+	c := New().NewContext(req, httptest.NewRecorder())
+
+	var target user
+	err := c.Bind(&target)
+	assert.NoError(t, err)
+	assert.Equal(t, user{ID: 1, Name: "Jon Snow"}, target)
+}
+
 func TestBindUnsupportedMediaType(t *testing.T) {
 	testBindError(t, strings.NewReader(invalidContent), MIMEApplicationJSON, &json.SyntaxError{})
 }
@@ -1167,18 +1214,15 @@ func TestDefaultBinder_BindBody(t *testing.T) {
 			expect:           &Node{ID: 0, Node: ""},
 			expectError:      "code=415, message=Unsupported Media Type",
 		},
-		// FIXME: REASON in Go 1.24 and earlier http.NoBody would result ContentLength=-1
-		// 		but as of Go 1.25 http.NoBody would result ContentLength=0
-		//		I am too lazy to bother documenting this as 2 version specific tests.
-		//{
-		//	name:             "nok, JSON POST with http.NoBody",
-		//	givenURL:         "/api/real_node/endpoint?node=xxx",
-		//	givenMethod:      http.MethodPost,
-		//	givenContentType: MIMEApplicationJSON,
-		//	givenContent:     http.NoBody,
-		//	expect:           &Node{ID: 0, Node: ""},
-		//	expectError:      "code=400, message=EOF, internal=EOF",
-		//},
+		{
+			name:             "nok, JSON POST with http.NoBody",
+			givenURL:         "/api/real_node/endpoint?node=xxx",
+			givenMethod:      http.MethodPost,
+			givenContentType: MIMEApplicationJSON,
+			givenContent:     http.NoBody,
+			expect:           &Node{ID: 0, Node: ""},
+			expectError:      "code=400, message=Bad Request, err=unexpected end of JSON input",
+		},
 		{
 			name:             "ok, JSON POST with empty body",
 			givenURL:         "/api/real_node/endpoint?node=xxx",
@@ -1186,6 +1230,24 @@ func TestDefaultBinder_BindBody(t *testing.T) {
 			givenContentType: MIMEApplicationJSON,
 			givenContent:     strings.NewReader(""),
 			expect:           &Node{ID: 0, Node: ""},
+		},
+		{
+			name:             "ok, FORM POST bind to struct with empty chunked body",
+			givenURL:         "/api/real_node/endpoint?node=xxx",
+			givenMethod:      http.MethodPost,
+			givenContentType: MIMEApplicationForm,
+			givenContent:     strings.NewReader(""),
+			whenChunkedBody:  true,
+			expect:           &Node{ID: 0, Node: ""},
+		},
+		{
+			name:             "ok, FORM POST bind to struct with chunked body",
+			givenURL:         "/api/real_node/endpoint?node=xxx",
+			givenMethod:      http.MethodPost,
+			givenContentType: MIMEApplicationForm,
+			givenContent:     strings.NewReader(`id=1&node=yyy`),
+			whenChunkedBody:  true,
+			expect:           &Node{ID: 1, Node: "yyy"},
 		},
 		{
 			name:             "ok, JSON POST bind to struct with: path + query + chunked body",

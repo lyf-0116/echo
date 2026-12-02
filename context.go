@@ -392,8 +392,8 @@ func (c *Context) FormValueOr(name, defaultValue string) string {
 
 // FormValues returns the form field values as `url.Values`.
 func (c *Context) FormValues() (url.Values, error) {
-	if strings.HasPrefix(c.request.Header.Get(HeaderContentType), MIMEMultipartForm) {
-		if err := c.request.ParseMultipartForm(c.formParseMaxMemory); err != nil {
+	if bindBodyMediaType(c.request) == MIMEMultipartForm {
+		if _, err := c.MultipartForm(); err != nil {
 			return nil, err
 		}
 	} else {
@@ -417,7 +417,10 @@ func (c *Context) FormFile(name string) (*multipart.FileHeader, error) {
 // MultipartForm returns the multipart form.
 func (c *Context) MultipartForm() (*multipart.Form, error) {
 	err := c.request.ParseMultipartForm(c.formParseMaxMemory)
-	return c.request.MultipartForm, err
+	if err != nil {
+		return nil, err
+	}
+	return c.request.MultipartForm, nil
 }
 
 // Cookie returns the named cookie provided in the request.
