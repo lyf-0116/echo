@@ -860,6 +860,7 @@ func TestMethodNotAllowedAndNotFound(t *testing.T) {
 			whenMethod:        http.MethodPut,
 			whenURL:           "/users/1",
 			expectRoute:       "/users/:id",
+			expectParam:       map[string]string{"id": "1"},
 			expectError:       ErrMethodNotAllowed,
 			expectAllowHeader: "OPTIONS, POST",
 		},

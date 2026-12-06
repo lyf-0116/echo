@@ -224,6 +224,11 @@ type routeMethods struct {
 	allowHeader string
 }
 
+type routeMatch struct {
+	node       *node
+	pathValues PathValues
+}
+
 func (m *routeMethods) set(method string, r *routeMethod) {
 	switch method {
 	case http.MethodConnect:
@@ -939,15 +944,26 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 		path = req.URL.RawPath
 	}
 	var (
-		currentNode           = r.tree // root as current node
-		previousBestMatchNode *node
-		matchedRouteMethod    *routeMethod
+		currentNode        = r.tree // root as current node
+		previousBestMatch  *routeMatch
+		matchedRouteMethod *routeMethod
 		// search stores the remaining path to check for match. By each iteration we move from start of path to end of the path
 		// and search value gets shorter and shorter.
 		search      = path
 		searchIndex = 0
 		paramIndex  int // Param counter
 	)
+
+	rememberBestMatch := func(n *node) {
+		if previousBestMatch != nil {
+			return
+		}
+		paramValues := make(PathValues, paramIndex)
+		for i := range paramValues {
+			paramValues[i].Value = pathValues[i].Value
+		}
+		previousBestMatch = &routeMatch{node: n, pathValues: paramValues}
+	}
 
 	// Backtracking is needed when a dead end (leaf node) is reached in the router tree.
 	// To backtrack the current node will be changed to the parent node and the next kind for the
@@ -1032,9 +1048,7 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 			if currentNode.isHandler {
 				// check if current node has handler registered for http method we are looking for. we store currentNode as
 				// best matching in case we do no find no more routes matching this path+method
-				if previousBestMatchNode == nil {
-					previousBestMatchNode = currentNode
-				}
+				rememberBestMatch(currentNode)
 				if h := currentNode.methods.find(req.Method, true, r.autoHandleHEAD); h != nil {
 					matchedRouteMethod = h
 					break
@@ -1083,7 +1097,7 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 		if child := currentNode.anyChild; child != nil {
 			// If any node is found, use remaining path for paramValues
 			currentNode = child
-			pathValues[currentNode.paramsCount-1].Value = search
+			pathValues[paramIndex].Value = search
 			// update indexes/search in case we need to backtrack when no handler match is found
 			paramIndex++
 			searchIndex += len(search)
@@ -1094,9 +1108,7 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 				break
 			}
 			// we store currentNode as best matching in case we do not find more routes matching this path+method. Needed for 405
-			if previousBestMatchNode == nil {
-				previousBestMatchNode = currentNode
-			}
+			rememberBestMatch(currentNode)
 			if currentNode.methods.notFoundHandler != nil {
 				matchedRouteMethod = currentNode.methods.notFoundHandler
 				break
@@ -1137,7 +1149,7 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 		continue
 	}
 
-	if currentNode == nil && previousBestMatchNode == nil {
+	if matchedRouteMethod == nil && previousBestMatch == nil {
 		pathValues = pathValues[0:0]
 
 		c.InitializeRoute(notFoundRouteInfo, &pathValues)
@@ -1147,6 +1159,7 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 	var rHandler HandlerFunc
 	var rPath string
 	var rInfo *RouteInfo
+	usingBestMatch := false
 	if matchedRouteMethod != nil {
 		rHandler = matchedRouteMethod.handler
 		if req.Method == http.MethodHead && matchedRouteMethod.wrappedHeadHandler != nil {
@@ -1159,7 +1172,9 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 	} else {
 		// use previous match as basis. although we have no matching handler we have path match.
 		// so we can send http.StatusMethodNotAllowed (405) instead of http.StatusNotFound (404)
-		currentNode = previousBestMatchNode
+		currentNode = previousBestMatch.node
+		pathValues = previousBestMatch.pathValues
+		usingBestMatch = true
 
 		rPath = currentNode.originalPath
 		rInfo = notFoundRouteInfo
@@ -1180,10 +1195,28 @@ func (r *DefaultRouter) Route(c *Context) HandlerFunc {
 		}
 	}
 
-	pathValues = pathValues[0:currentNode.paramsCount]
+	if !usingBestMatch {
+		pathValues = pathValues[0:paramIndex]
+	}
 	if matchedRouteMethod != nil {
 		for i, name := range matchedRouteMethod.Parameters {
 			pathValues[i].Name = name
+		}
+	} else if usingBestMatch {
+		paramNameIndex := 0
+		for _, part := range parseRoutePath(currentNode.originalPath) {
+			if part.kind == paramKind {
+				if paramNameIndex < len(pathValues) {
+					pathValues[paramNameIndex].Name = part.value
+				}
+				paramNameIndex++
+			} else if part.kind == anyKind {
+				if paramNameIndex < len(pathValues) {
+					pathValues[paramNameIndex].Name = "*"
+				}
+				paramNameIndex++
+				break
+			}
 		}
 	}
 
