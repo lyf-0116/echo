@@ -66,6 +66,7 @@ type Context struct {
 	orgResponse *Response
 	response    http.ResponseWriter
 	query       url.Values
+	queryRaw    string
 
 	// formParseMaxMemory is used for http.Request.ParseMultipartForm
 	formParseMaxMemory int64
@@ -143,6 +144,7 @@ func (c *Context) Reset(r *http.Request, w http.ResponseWriter) {
 	c.orgResponse.reset(w)
 	c.response = c.orgResponse
 	c.query = nil
+	c.queryRaw = ""
 	// clear (rather than nil) keeps the map allocated on the pooled Context so that requests using Set
 	// do not allocate a fresh map each time. clear(nil) is a no-op.
 	clear(c.store)
@@ -171,6 +173,8 @@ func (c *Context) Request() *http.Request {
 // SetRequest sets `*http.Request`.
 func (c *Context) SetRequest(r *http.Request) {
 	c.request = r
+	c.query = nil
+	c.queryRaw = ""
 }
 
 // Response returns `*Response`.
@@ -320,10 +324,15 @@ func (c *Context) QueryParam(name string) string {
 	// If the full query map was already built (e.g. by QueryParams), use it. Otherwise look the single
 	// key up directly from the raw query, avoiding the url.Values map allocation for the common case of
 	// reading only a few params. The result is identical to url.Values.Get on the parsed query.
+	rawQuery := c.currentRawQuery()
 	if c.query != nil {
-		return c.query.Get(name)
+		if c.queryRaw == rawQuery {
+			return c.query.Get(name)
+		}
+		c.query = nil
+		c.queryRaw = ""
 	}
-	return getRawQueryParam(c.request.URL.RawQuery, name)
+	return getRawQueryParam(rawQuery, name)
 }
 
 // getRawQueryParam returns the first value for name parsed directly from a raw URL query string. It
@@ -366,8 +375,19 @@ func (c *Context) QueryParamOr(name, defaultValue string) string {
 func (c *Context) QueryParams() url.Values {
 	if c.query == nil {
 		c.query = c.request.URL.Query()
+		c.queryRaw = c.currentRawQuery()
+	} else if c.queryRaw != c.currentRawQuery() {
+		c.query = c.request.URL.Query()
+		c.queryRaw = c.currentRawQuery()
 	}
 	return c.query
+}
+
+func (c *Context) currentRawQuery() string {
+	if c.request == nil || c.request.URL == nil {
+		return ""
+	}
+	return c.request.URL.RawQuery
 }
 
 // QueryString returns the URL query string.
